@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.work/
+*.onnx
+*.mp4
+*.webm
+*.wav

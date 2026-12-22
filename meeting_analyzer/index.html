@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Анализатор встреч</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", sans-serif; color: #172f29; background: #f0f3ed; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1440px; padding: 48px 24px; margin: auto; }
+    h1 { font-size: clamp(2.1rem, 5vw, 3.8rem); margin: 0 0 28px; line-height: 1.05; letter-spacing: -.05em; }
+    h2 { margin: 0 0 16px; font-size: 1.25rem; overflow-wrap: anywhere; }
+    h3 { margin: 24px 0 10px; font-size: 1rem; }
+    p { margin: 0 0 12px; }
+    .card { border: 1px solid #d5ded2; background: #fff; padding: 24px; border-radius: 18px; min-width: 0; }
+    .layout { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+    .layout > div { display: grid; gap: 18px; }
+    label { display: block; font-size: .9rem; font-weight: 600; margin-bottom: 6px; }
+    select, button { font: inherit; }
+    select { color: inherit; width: 100%; padding: 10px; border: 1px solid #bacabc; border-radius: 8px; background: white; }
+    button { cursor: pointer; border: 0; padding: 10px 14px; border-radius: 8px; }
+    button:disabled { opacity: .65; cursor: default; }
+    button:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #467d85; outline-offset: 3px; }
+    .primary { color: white; background: #245c48; }
+    .drop { margin-top: 16px; border: 1px dashed #799c82; border-radius: 10px; background: #f2f7f0; text-align: center; padding: 18px 10px; }
+    .drop.active { background: #dfeddb; }
+    .quiet, small, time { color: #4b665a; }
+    .error { color: #943d32; }
+    .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+    .result { min-width: 0; border: 1px solid #d5ded2; padding: 16px; border-radius: 12px; }
+    .result > h3 { margin-top: 0; overflow-wrap: anywhere; }
+    #engine-note { margin: 6px 0 14px; }
+    @media (max-width: 1000px) { .comparison { grid-template-columns: 1fr; } }
+    .delete-meeting { color: #943d32; background: #fbefeb; }
+    #notice { margin: 12px 0 0; }
+    #history { display: grid; gap: 6px; }
+    .meeting { text-align: left; background: #f0f3ed; color: inherit; overflow-wrap: anywhere; }
+    .meeting[aria-current="true"] { background: #def0e3; box-shadow: inset 3px 0 #245c48; }
+    .meeting small { display: block; margin-top: 4px; }
+    .retry { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+    .retry select { width: auto; }
+    details { border-top: 1px solid #d5ded2; margin-top: 24px; padding-top: 16px; }
+    summary { cursor: pointer; font-weight: 650; }
+    .utterance { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid #edf0ea; }
+    .utterance time { font-variant-numeric: tabular-nums; }
+    #detail { overflow-wrap: anywhere; line-height: 1.5; }
+    li { margin-bottom: 8px; }
+    @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } main { padding: 24px 12px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Анализатор встреч</h1>
+  <div class="layout">
+    <div>
+      <section class="card" aria-labelledby="add-title">
+        <h2 id="add-title">Добавить запись</h2>
+        <label for="engine">Движок расшифровки</label>
+        <select id="engine">
+          <option value="local">Локальный комплект</option>
+          <option value="openai">gpt-4o-transcribe-diarize</option>
+        </select>
+        <p class="quiet" id="engine-note" hidden><small>Аудиодорожка отправится в OpenAI. Расшифровка оплачивается отдельно.</small></p>
+        <label for="model">Модель для конспекта</label>
+        <select id="model"><option>gpt-6-luna</option><option>gpt-6-sol</option></select>
+        <div class="drop" id="drop">
+          <p>Перетащите видео сюда</p>
+          <p class="quiet"><small>MP4 или WebM · до 100 МБ и 5 минут</small></p>
+          <button type="button" class="primary" id="pick">Выбрать файл</button>
+          <input type="file" id="file" accept=".mp4,.webm,video/mp4,video/webm" hidden>
+        </div>
+        <p id="notice" role="status" hidden></p>
+      </section>
+      <section class="card" aria-labelledby="history-title">
+        <h2 id="history-title">Встречи</h2>
+        <div id="history"></div>
+      </section>
+    </div>
+    <section class="card" id="detail" aria-label="Результаты встречи"></section>
+    <input type="file" id="comparison-file" accept=".mp4,.webm,video/mp4,video/webm" hidden>
+  </div>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const drop = byId("drop");
+  const file = byId("file");
+  const pick = byId("pick");
+  const model = byId("model");
+  const engineChoice = byId("engine");
+  const comparisonFile = byId("comparison-file");
+  const engines = {local: "Локальный комплект", openai: "gpt-4o-transcribe-diarize"};
+  const historyList = byId("history");
+  const detail = byId("detail");
+  const statuses = {processing: "Обрабатывается", ready: "Готово", error: "Ошибка"};
+  const date = new Intl.DateTimeFormat("ru", {dateStyle: "medium", timeStyle: "short"});
+  const money = new Intl.NumberFormat("ru", {style: "currency", currency: "RUB", maximumFractionDigits: 4});
+  let selected = "";
+  let detailState;
+  let historyState;
+  let uploading = false;
+  let refreshing = false;
+  let refreshAgain = false;
+
+  function node(tag, value, className) {
+    const element = document.createElement(tag);
+    if (value !== undefined) element.textContent = value;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function notice(message, error = false) {
+    const banner = byId("notice");
+    banner.textContent = message;
+    banner.classList.toggle("error", error);
+    banner.hidden = !message;
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, {cache: "no-store", ...options});
+    const body = await response.json();
+    if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Ошибка запроса.");
+    return body;
+  }
+
+  function selectMeeting(id) {
+    if (selected !== id) detailState = undefined;
+    selected = id;
+    refresh();
+  }
+
+  function timecode(seconds) {
+    const total = Math.floor(seconds);
+    return [Math.floor(total / 60), total % 60].map(part => String(part).padStart(2, "0")).join(":");
+  }
+
+  function renderHistory(meetings) {
+    const state = JSON.stringify([selected, meetings]);
+    if (historyState === state) return;
+    historyState = state;
+    historyList.replaceChildren();
+    if (!meetings.length) historyList.append(node("p", "Записей пока нет.", "quiet"));
+    for (const meeting of meetings) {
+      const entry = node("button", meeting.filename, "meeting");
+      entry.type = "button";
+      entry.setAttribute("aria-current", String(meeting.id === selected));
+      entry.append(node("small", `${date.format(new Date(meeting.created_at.replace(" ", "T") + "Z"))} · ${statuses[meeting.status]}`));
+      entry.onclick = () => selectMeeting(meeting.id);
+      historyList.append(entry);
+    }
+  }
+
+  function renderSummary(panel, summary) {
+    panel.append(node("h3", "Краткое содержание"), node("p", summary.overview || "Краткое содержание отсутствует."));
+    for (const [title, key, empty] of [
+      ["Решения", "decisions", "Решения не зафиксированы."],
+      ["Задачи", "actions", "Задачи не зафиксированы."],
+      ["Открытые вопросы", "questions", "Открытые вопросы не зафиксированы."]
+    ]) {
+      panel.append(node("h3", title));
+      if (!summary[key].length) {
+        panel.append(node("p", empty, "quiet"));
+        continue;
+      }
+      const list = node("ul");
+      for (const item of summary[key]) {
+        const row = node("li", item.text);
+        const metadata = [item.assignee && `Исполнитель: ${item.assignee}`, item.due && `Срок: ${item.due}`,
+          ...item.citations.map(cite => timecode(cite.start))].filter(Boolean).join(" · ");
+        row.append(node("br"), node("small", metadata));
+        list.append(row);
+      }
+      panel.append(list);
+    }
+  }
+
+  function renderDetail(meeting) {
+    const state = JSON.stringify(meeting);
+    if (detailState === state) return;
+    detailState = state;
+    detail.replaceChildren();
+    if (!meeting) {
+      detail.append(node("h2", "Результаты встречи"), node("p", "Добавьте запись или выберите встречу из списка.", "quiet"));
+      return;
+    }
+    detail.append(node("h2", meeting.filename));
+    if (!Object.values(meeting.results).some(result => result.status === "processing")) {
+      const remove = node("button", "Удалить встречу", "delete-meeting");
+      remove.type = "button";
+      remove.onclick = async () => {
+        if (!window.confirm("Удалить встречу, её расшифровку и конспект?")) return;
+        remove.disabled = true;
+        try {
+          await request(`/api/meetings/${meeting.id}`, {method: "DELETE"});
+          if (selected === meeting.id) {
+            selected = "";
+            renderDetail(null);
+          }
+          notice("Встреча удалена.");
+          refresh();
+        } catch (error) {
+          notice(error.message, true);
+          remove.disabled = false;
+        }
+      };
+      detail.append(remove);
+    }
+    const comparison = node("div", undefined, "comparison");
+    for (const engine of Object.keys(engines)) {
+      comparison.append(renderResult(meeting, engine));
+    }
+    detail.append(comparison);
+  }
+
+  function renderResult(meeting, engine) {
+    const panel = node("section", undefined, "result");
+    const result = meeting.results[engine];
+    panel.append(node("h3", engines[engine]));
+    if (result) {
+      panel.append(node("p", [statuses[result.status], result.model].join(" · "), "quiet"));
+      if (engine === "openai" && result.transcript) {
+        const cost = result.transcription_cost;
+        panel.append(node("p", "Расшифровка · " + (cost ? money.format(Number(cost.rub)) : "стоимость недоступна"), "quiet"));
+      }
+      if (result.error) panel.append(node("p", result.error, "error"));
+      if (result.summary) {
+        const cost = result.summary.cost;
+        panel.append(node("p", "Конспект · " + (cost ? money.format(Number(cost.rub)) : "стоимость недоступна"), "quiet"));
+        renderSummary(panel, result.summary);
+      }
+    }
+    if (!result || (result.status === "error" && !result.transcript)) {
+      const other = meeting.results[engine === "local" ? "openai" : "local"];
+      panel.append(node("p", "Выберите исходное видео этой встречи.", "quiet"));
+      if (engine === "openai") {
+        panel.append(node("p", "Аудиодорожка отправится в OpenAI.", "quiet"));
+      }
+      const choose = node("button", "Выбрать исходное видео", "primary");
+      choose.type = "button";
+      choose.onclick = () => {
+        comparisonFile.value = "";
+        comparisonFile.onchange = () => upload(comparisonFile.files, engine, meeting.id, result?.model ?? other?.model ?? model.value);
+        comparisonFile.click();
+      };
+      panel.append(choose);
+    }
+    if (result?.status === "error" && result.transcript) {
+      const controls = node("div", undefined, "retry");
+      const choice = model.cloneNode(true);
+      choice.id = "retry-model-" + engine;
+      choice.setAttribute("aria-label", "Модель для повтора конспекта");
+      choice.value = result.model;
+      const retry = node("button", "Повторить конспект", "primary");
+      retry.type = "button";
+      retry.onclick = async () => {
+        retry.disabled = true;
+        notice("");
+        try {
+          await request("/api/meetings/" + meeting.id + "/summary", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({model: choice.value, engine})
+          });
+          refresh();
+        } catch (error) {
+          notice(error.message, true);
+          retry.disabled = false;
+        }
+      };
+      controls.append(choice, retry);
+      panel.append(controls);
+    }
+    if (result?.transcript) {
+      const transcript = node("details");
+      transcript.open = true;
+      transcript.append(node("summary", "Расшифровка"));
+      for (const item of result.transcript) {
+        const row = node("div", undefined, "utterance");
+        const label = timecode(item.start) + "–" + timecode(item.end) + " · " + (item.speaker || "Спикер не определён");
+        row.append(node("time", label), node("span", item.text));
+        transcript.append(row);
+      }
+      panel.append(transcript);
+    }
+    return panel;
+  }
+
+  async function refresh() {
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
+    try {
+      const meetings = await request("/api/meetings");
+      if (selected && !meetings.some(meeting => meeting.id === selected)) selected = "";
+      renderHistory(meetings);
+      const id = selected;
+      const meeting = id ? await request(`/api/meetings/${id}`) : null;
+      if (id === selected) renderDetail(meeting);
+    } catch {
+      notice("Не удалось обновить встречи. Проверьте, запущен ли сервер.", true);
+    } finally {
+      refreshing = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refresh();
+      }
+    }
+  }
+
+  async function upload(files, engine = engineChoice.value, meetingId = null, summaryModel = model.value) {
+    if (uploading || !files.length) return;
+    if (files.length !== 1) return notice("Выберите один видеофайл.", true);
+    const video = files[0];
+    if (!/\.(mp4|webm)$/i.test(video.name)) return notice("Выберите файл MP4 или WebM.", true);
+    if (video.size > 100_000_000) return notice("Размер записи превышает 100 МБ.", true);
+    if (!video.size) return notice("Видеофайл пуст.", true);
+    uploading = true;
+    pick.disabled = true;
+    notice("Загружаем запись…");
+    try {
+      const params = new URLSearchParams({filename: video.name, model: summaryModel, engine});
+      if (meetingId !== null) params.set("meeting_id", meetingId);
+      const job = await request(`/api/meetings?${params}`, {
+        method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: video
+      });
+      const duplicateMessage = {ready: "Запись уже обработана.", processing: "Запись уже обрабатывается.",
+        error: "Расшифровка уже сохранена. Можно повторить конспект."};
+      refresh();
+      notice(job.duplicate ? duplicateMessage[job.status] : "Запись принята.");
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      uploading = false;
+      pick.disabled = false;
+    }
+  }
+
+  engineChoice.onchange = () => { byId("engine-note").hidden = engineChoice.value !== "openai"; };
+  pick.onclick = () => file.click();
+  file.onchange = () => { upload(file.files); file.value = ""; };
+  drop.ondragover = event => { event.preventDefault(); drop.classList.add("active"); };
+  drop.ondragleave = event => { if (!drop.contains(event.relatedTarget)) drop.classList.remove("active"); };
+  window.addEventListener("dragover", event => event.preventDefault());
+  window.addEventListener("drop", event => {
+    event.preventDefault();
+    drop.classList.remove("active");
+    if (drop.contains(event.target)) upload(event.dataTransfer.files);
+  });
+  refresh();
+  setInterval(refresh, 2000);
+</script>
+</body>
+</html>
