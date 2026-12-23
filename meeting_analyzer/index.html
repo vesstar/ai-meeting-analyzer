@@ -23,6 +23,12 @@
     button:disabled { opacity: .65; cursor: default; }
     button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #467d85; outline-offset: 3px; }
     .primary { color: white; background: #245c48; }
+    #worker { float: right; padding: 6px 12px; background: #fff; border-radius: 16px; }
+    #worker.online { background: #d5eddf; color: #19523e; }
+    #login { max-width: 420px; margin: 10vh auto; padding: 24px; }
+    #login input { width: 100%; padding: 10px; margin-bottom: 12px; }
+    #login-error { margin: 10px 0 0; }
+    html[data-pro]:not(.unlocked) .layout { display: none; }
     #disk-form { display: grid; gap: 6px; margin-top: 12px; }
     #disk-form label { margin-bottom: 0; }
     #disk-form button { justify-self: start; }
@@ -55,7 +61,14 @@
 </head>
 <body>
 <main>
+  <span id="worker" hidden role="status"></span>
   <h1>Анализатор встреч</h1>
+  <form id="login" class="card" hidden>
+    <label for="access">Код доступа к встречам</label>
+    <input id="access" type="password" autocomplete="current-password" required>
+    <button class="primary">Войти</button>
+    <p class="error" id="login-error" role="alert"></p>
+  </form>
   <div class="layout">
     <div>
       <section class="card" aria-labelledby="add-title">
@@ -75,7 +88,7 @@
         </form>
         <div class="drop" id="drop">
           <p>Перетащите видео сюда</p>
-          <p class="quiet"><small>MP4 или WebM · до 100 МБ и 5 минут</small></p>
+          <p class="quiet"><small id="limits">MP4 или WebM · до 100 МБ и 5 минут</small></p>
           <button type="button" class="primary" id="pick">Выбрать файл</button>
           <input type="file" id="file" accept=".mp4,.webm,video/mp4,video/webm" hidden>
         </div>
@@ -92,6 +105,11 @@
 </main>
 <script>
   const byId = id => document.getElementById(id);
+  const pro = document.documentElement.dataset.pro === "true";
+  const worker = byId("worker");
+  let access = pro && sessionStorage.getItem("meeting-access");
+  let tracked = pro && sessionStorage.getItem("meeting-job");
+  let revision;
   const drop = byId("drop");
   const file = byId("file");
   const pick = byId("pick");
@@ -104,7 +122,9 @@
   const engines = {local: "Локальный комплект", openai: "gpt-4o-transcribe-diarize"};
   const historyList = byId("history");
   const detail = byId("detail");
-  const statuses = {processing: "Обрабатывается", ready: "Готово", error: "Ошибка"};
+  const statuses = {processing: "Обрабатывается", ready: "Готово", error: "Ошибка",
+    queued:"В очереди", downloading:"Получение файла", transcribing:"Распознавание речи",
+    summarizing:"AI-анализ", duplicate:"Запись уже обработана"};
   const date = new Intl.DateTimeFormat("ru", {dateStyle: "medium", timeStyle: "short"});
   const money = new Intl.NumberFormat("ru", {style: "currency", currency: "RUB", maximumFractionDigits: 4});
   let selected = "";
@@ -128,11 +148,27 @@
     banner.hidden = !message;
   }
 
-  async function request(url, options) {
-    const response = await fetch(url, {cache: "no-store", ...options});
+  async function request(url, options = {}) {
+    const headers = {...options.headers};
+    if (pro) {
+      headers.Authorization = "Bearer " + access;
+      if (url.startsWith("/api/meetings/")) url = "/api/pro?action=detail&id=" + url.split("/")[3];
+    }
+    const response = await fetch(url, {cache: "no-store", ...options, headers});
+    if (pro && response.status === 401) {
+      access = null;
+      sessionStorage.removeItem("meeting-access");
+      document.documentElement.classList.remove("unlocked");
+      byId("login").hidden = false;
+    }
     const body = await response.json();
     if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Ошибка запроса.");
     return body;
+  }
+
+  function post(action, data) {
+    return request("/api/pro?action=" + action, {method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   }
 
   function selectMeeting(id) {
@@ -153,13 +189,36 @@
     historyList.replaceChildren();
     if (!meetings.length) historyList.append(node("p", "Записей пока нет.", "quiet"));
     for (const meeting of meetings) {
+      if (meeting.pending) {
+        const row = node("div", meeting.filename, "meeting card");
+        row.append(node("small", meetingInfo(meeting)));
+        if (meeting.error) {
+          row.append(node("p", meeting.error, "error"));
+          const dismiss = node("button", "Убрать из списка");
+          dismiss.onclick = async () => {
+            try {
+              await request("/api/pro?action=dismiss&id=" + meeting.id, {method:"DELETE"});
+              refresh();
+            } catch (error) { notice(error.message, true); }
+          };
+          row.append(dismiss);
+        }
+        historyList.append(row);
+        continue;
+      }
       const entry = node("button", meeting.filename, "meeting");
       entry.type = "button";
       entry.setAttribute("aria-current", String(meeting.id === selected));
-      entry.append(node("small", `${date.format(new Date(meeting.created_at.replace(" ", "T") + "Z"))} · ${statuses[meeting.status]}`));
+      entry.append(node("small", meetingInfo(meeting)));
       entry.onclick = () => selectMeeting(meeting.id);
       historyList.append(entry);
     }
+  }
+
+  function meetingInfo(meeting) {
+    const stamp = pro ? meeting.created_at : meeting.created_at.replace(" ", "T") + "Z";
+    const source = pro && (meeting.source === "manual" ? "Загружено вручную" : "Из облака");
+    return [source, date.format(new Date(stamp)), statuses[meeting.status]].filter(Boolean).join(" · ");
   }
 
   function renderSummary(panel, summary) {
@@ -270,7 +329,8 @@
         retry.disabled = true;
         notice("");
         try {
-          await request("/api/meetings/" + meeting.id + "/summary", {
+          if (pro) await post("summary", {id:meeting.id, model:choice.value, engine});
+          else await request("/api/meetings/" + meeting.id + "/summary", {
             method: "POST", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({model: choice.value, engine})
           });
@@ -299,20 +359,55 @@
   }
 
   async function refresh() {
+    if (pro && !access) return;
     if (refreshing) {
       refreshAgain = true;
       return;
     }
     refreshing = true;
     try {
-      const meetings = await request("/api/meetings");
+      const data = await request(pro ? "/api/pro?action=list" : "/api/meetings");
+      const meetings = pro ? data.items : data;
+      if (pro) {
+        document.documentElement.classList.add("unlocked");
+        byId("login").hidden = true;
+        sessionStorage.setItem("meeting-access", access);
+        byId("access").value = "";
+        worker.hidden = false;
+        worker.classList.toggle("online", data.online);
+        worker.textContent = data.online ? "● Воркер на связи" : "Воркер не на связи · задания ждут запуска";
+        const job = data.jobs.find(j => j.id === tracked);
+        if (job) {
+          notice(job.error || statuses[job.status], job.status === "error");
+          if (["duplicate","ready","error"].includes(job.status)) {
+            tracked = null;
+            sessionStorage.removeItem("meeting-job");
+            if (job.meeting_id) {
+              const open = node("button", "Открыть результат", "primary");
+              open.onclick = () => { notice(""); selectMeeting(job.meeting_id); };
+              byId("notice").append(" ", open);
+            }
+          }
+        }
+      }
       if (selected && !meetings.some(meeting => meeting.id === selected)) selected = "";
       renderHistory(meetings);
       const id = selected;
-      const meeting = id ? await request(`/api/meetings/${id}`) : null;
-      if (id === selected) renderDetail(meeting);
-    } catch {
-      notice("Не удалось обновить встречи. Проверьте, запущен ли сервер.", true);
+      const next = JSON.stringify(meetings.find(m => m.id === id));
+      if (!pro || !id || revision !== next || !detailState) {
+        const meeting = id ? await request(`/api/meetings/${id}`) : null;
+        if (id === selected) {
+          revision = next;
+          renderDetail(meeting);
+        }
+      }
+    } catch (error) {
+      if (pro) {
+        worker.classList.remove("online");
+        worker.textContent = "Связь с сервером прервана";
+        byId("login-error").textContent = error.message;
+      }
+      notice(pro ? error.message : "Не удалось обновить встречи. Проверьте, запущен ли сервер.", true);
     } finally {
       refreshing = false;
       if (refreshAgain) {
@@ -329,6 +424,13 @@
   }
 
   function showSubmission(job) {
+    if (pro) {
+      tracked = job.id;
+      sessionStorage.setItem("meeting-job", tracked);
+      notice("В очереди");
+      refresh();
+      return;
+    }
     const duplicateMessage = {
       ready: "Запись уже обработана.",
       processing: "Запись уже обрабатывается.",
@@ -346,7 +448,8 @@
     setSubmitting(true);
     notice("Получение файла с Яндекс Диска…");
     try {
-      const job = await request("/api/meetings/yandex-disk", {
+      const job = pro ? await post("disk",{url,engine:engineChoice.value,model:model.value}) :
+        await request("/api/meetings/yandex-disk", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({url, engine: engineChoice.value, model: model.value})
       });
@@ -363,12 +466,27 @@
     if (uploading || !files.length) return;
     if (files.length !== 1) return notice("Выберите один видеофайл.", true);
     const video = files[0];
+    if (pro && video.size > 50_000_000) return notice("До 50 МБ вручную. Для видео до 100 МБ используйте Яндекс Диск.", true);
     if (!/\.(mp4|webm)$/i.test(video.name)) return notice("Выберите файл MP4 или WebM.", true);
     if (video.size > 100_000_000) return notice("Размер записи превышает 100 МБ.", true);
     if (!video.size) return notice("Видеофайл пуст.", true);
     setSubmitting(true);
     notice("Загружаем запись…");
     try {
+      if (pro) {
+        const meta = {filename:video.name,size:video.size,model:summaryModel,engine};
+        if (meetingId) {
+          const bytes = await crypto.subtle.digest("SHA-256", await video.arrayBuffer());
+          meta.digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+          meta.meetingId = meetingId;
+        }
+        const {id,upload} = await post("sign",meta);
+        const type = /\.mp4$/i.test(video.name) ? "video/mp4" : "video/webm";
+        const response = await fetch(upload,{method:"PUT",headers:{"Content-Type":type},body:video});
+        if (!response.ok) throw Error("Загрузка в хранилище не удалась. Повторите попытку.");
+        showSubmission(await post("enqueue",{...meta,id}));
+        return;
+      }
       const params = new URLSearchParams({filename: video.name, model: summaryModel, engine});
       if (meetingId !== null) params.set("meeting_id", meetingId);
       const job = await request(`/api/meetings?${params}`, {
@@ -403,8 +521,18 @@
     diskUrl.value = link;
     diskUrl.focus();
   });
+  if (pro) {
+    byId("limits").textContent = "MP4 или WebM · до 5 минут · с ПК до 50 МБ, по ссылке до 100 МБ";
+    byId("login").hidden = false;
+    byId("login").onsubmit = event => {
+      event.preventDefault();
+      access = byId("access").value.trim();
+      byId("login-error").textContent = "Проверяем доступ…";
+      refresh();
+    };
+  }
   refresh();
-  setInterval(refresh, 2000);
+  setInterval(() => { if (!document.hidden) refresh(); }, pro ? 5000 : 2000);
 </script>
 </body>
 </html>

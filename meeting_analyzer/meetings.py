@@ -34,6 +34,28 @@ def lock_server(directory: Path):
         yield
 
 
+def video_digest(path):
+    sha = hashlib.sha256()
+    size = 0
+    with path.open("rb") as file:
+        while chunk := file.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_BYTES:
+                raise VideoError("Размер записи превышает 100 МБ.")
+            sha.update(chunk)
+    if not size:
+        raise VideoError("Видеофайл пуст.")
+    return sha.hexdigest()
+
+
+def transcribe_video(path, engine, scratch):
+    if engine == "openai":
+        return transcribe_cloud(path, scratch_dir=scratch)
+    if engine == "local":
+        return process_video(path, scratch_dir=scratch), None
+    raise ValueError("Unknown engine")
+
+
 class Meetings:
     """Local job queue and repository for a single Lite server process."""
 
@@ -151,17 +173,7 @@ class Meetings:
                 raise VideoError("Выберите одну из двух моделей для конспекта.")
             if Path(filename).suffix.lower() not in SUFFIXES:
                 raise VideoError("Выберите один файл MP4 или WebM.")
-            sha = hashlib.sha256()
-            size = 0
-            with path.open("rb") as file:
-                while chunk := file.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise VideoError("Размер записи превышает 100 МБ.")
-                    sha.update(chunk)
-            if not size:
-                raise VideoError("Видеофайл пуст.")
-            digest = sha.hexdigest()
+            digest = video_digest(path)
 
             with self.database() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -226,11 +238,7 @@ class Meetings:
         try:
             if path is not None:
                 try:
-                    if engine == "openai":
-                        transcript, cost = transcribe_cloud(path, scratch_dir=self.scratch)
-                    else:
-                        transcript = process_video(path, scratch_dir=self.scratch)
-                        cost = None
+                    transcript, cost = transcribe_video(path, engine, self.scratch)
                     with self.database() as db:
                         db.execute("""
                             UPDATE meeting_results SET transcript = ?, transcription_cost = ?
