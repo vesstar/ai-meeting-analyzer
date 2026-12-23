@@ -1,0 +1,13 @@
+.env*
+.work
+.venv
+dist
+**/__pycache__
+**/*.py
+requirements.txt
+supabase
+*.md
+**/*.mp4
+**/*.webm
+**/*.wav
+**/*.onnx

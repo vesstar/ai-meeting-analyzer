@@ -4,3 +4,4 @@ python-dotenv>=1.1,<2
 openai>=2,<3
 numpy>=1.26,<3
 sherpa-onnx>=1.12,<3
+httpx[socks]>=0.28,<1

@@ -8,22 +8,31 @@
     :root { color-scheme: light; font-family: "Segoe UI", sans-serif; color: #172f29; background: #f0f3ed; }
     * { box-sizing: border-box; }
     body { margin: 0; }
-    main { max-width: 1440px; padding: 48px 24px; margin: auto; }
-    h1 { font-size: clamp(2.1rem, 5vw, 3.8rem); margin: 0 0 28px; line-height: 1.05; letter-spacing: -.05em; }
-    h2 { margin: 0 0 16px; font-size: 1.25rem; overflow-wrap: anywhere; }
+    main { max-width: 1440px; padding: 10px 20px; margin: auto; }
+    h1 { font-size: clamp(1.7rem, 3vw, 2.45rem); margin: 0 0 8px; line-height: 1.05; letter-spacing: -.05em; }
+    h2 { margin: 0 0 10px; font-size: 1.25rem; overflow-wrap: anywhere; }
     h3 { margin: 24px 0 10px; font-size: 1rem; }
     p { margin: 0 0 12px; }
-    .card { border: 1px solid #d5ded2; background: #fff; padding: 24px; border-radius: 18px; min-width: 0; }
+    .card { border: 1px solid #d5ded2; background: #fff; padding: 10px; border-radius: 18px; min-width: 0; }
     .layout { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr); gap: 18px; align-items: start; }
-    .layout > div { display: grid; gap: 18px; }
+    .layout > div { display: grid; gap: 10px; }
     label { display: block; font-size: .9rem; font-weight: 600; margin-bottom: 6px; }
-    select, button { font: inherit; }
-    select { color: inherit; width: 100%; padding: 10px; border: 1px solid #bacabc; border-radius: 8px; background: white; }
+    select, button, input[type=url] { font: inherit; }
+    select, input[type=url] { color: inherit; width: 100%; padding: 10px; border: 1px solid #bacabc; border-radius: 8px; background: white; }
     button { cursor: pointer; border: 0; padding: 10px 14px; border-radius: 8px; }
     button:disabled { opacity: .65; cursor: default; }
-    button:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #467d85; outline-offset: 3px; }
+    button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #467d85; outline-offset: 3px; }
     .primary { color: white; background: #245c48; }
-    .drop { margin-top: 16px; border: 1px dashed #799c82; border-radius: 10px; background: #f2f7f0; text-align: center; padding: 18px 10px; }
+    #worker { float: right; padding: 6px 12px; background: #fff; border-radius: 16px; }
+    #worker.online { background: #d5eddf; color: #19523e; }
+    #login { max-width: 420px; margin: 10vh auto; padding: 24px; }
+    #login input { width: 100%; padding: 10px; margin-bottom: 12px; }
+    #login-error { margin: 10px 0 0; }
+    html[data-pro]:not(.unlocked) .layout { display: none; }
+    #disk-form { display: grid; gap: 6px; margin-top: 12px; }
+    #disk-form label { margin-bottom: 0; }
+    #disk-form button { justify-self: start; }
+    .drop { margin-top: 12px; border: 1px dashed #799c82; border-radius: 10px; background: #f2f7f0; text-align: center; padding: 18px 10px; }
     .drop.active { background: #dfeddb; }
     .quiet, small, time { color: #4b665a; }
     .error { color: #943d32; }
@@ -31,14 +40,15 @@
     .result { min-width: 0; border: 1px solid #d5ded2; padding: 16px; border-radius: 12px; }
     .result > h3 { margin-top: 0; overflow-wrap: anywhere; }
     #engine-note { margin: 6px 0 14px; }
-    @media (max-width: 1000px) { .comparison { grid-template-columns: 1fr; } }
+    @media (min-width: 721px) { main { zoom: 0.8; } }
+    @media (max-width: 800px) { .comparison { grid-template-columns: 1fr; } }
     .delete-meeting { color: #943d32; background: #fbefeb; }
     #notice { margin: 12px 0 0; }
     #history { display: grid; gap: 6px; }
     .meeting { text-align: left; background: #f0f3ed; color: inherit; overflow-wrap: anywhere; }
     .meeting[aria-current="true"] { background: #def0e3; box-shadow: inset 3px 0 #245c48; }
     .meeting small { display: block; margin-top: 4px; }
-    .retry { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+    .retry { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
     .retry select { width: auto; }
     details { border-top: 1px solid #d5ded2; margin-top: 24px; padding-top: 16px; }
     summary { cursor: pointer; font-weight: 650; }
@@ -46,12 +56,19 @@
     .utterance time { font-variant-numeric: tabular-nums; }
     #detail { overflow-wrap: anywhere; line-height: 1.5; }
     li { margin-bottom: 8px; }
-    @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } main { padding: 24px 12px; } }
+    @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } main { padding: 16px 12px; } }
   </style>
 </head>
 <body>
 <main>
+  <span id="worker" hidden role="status"></span>
   <h1>Анализатор встреч</h1>
+  <form id="login" class="card" hidden>
+    <label for="access">Код доступа к встречам</label>
+    <input id="access" type="password" autocomplete="current-password" required>
+    <button class="primary">Войти</button>
+    <p class="error" id="login-error" role="alert"></p>
+  </form>
   <div class="layout">
     <div>
       <section class="card" aria-labelledby="add-title">
@@ -64,9 +81,14 @@
         <p class="quiet" id="engine-note" hidden><small>Аудиодорожка отправится в OpenAI. Расшифровка оплачивается отдельно.</small></p>
         <label for="model">Модель для конспекта</label>
         <select id="model"><option>gpt-6-luna</option><option>gpt-6-sol</option></select>
+        <form id="disk-form">
+          <label for="disk-url">Ссылка на видеозапись</label>
+          <input type="url" id="disk-url" placeholder="https://disk.yandex.ru/i/…" required maxlength="2048">
+          <button type="submit" class="primary" id="disk-import">Добавить из облака</button>
+        </form>
         <div class="drop" id="drop">
           <p>Перетащите видео сюда</p>
-          <p class="quiet"><small>MP4 или WebM · до 100 МБ и 5 минут</small></p>
+          <p class="quiet"><small id="limits">MP4 или WebM · до 100 МБ и 5 минут</small></p>
           <button type="button" class="primary" id="pick">Выбрать файл</button>
           <input type="file" id="file" accept=".mp4,.webm,video/mp4,video/webm" hidden>
         </div>
@@ -83,16 +105,26 @@
 </main>
 <script>
   const byId = id => document.getElementById(id);
+  const pro = document.documentElement.dataset.pro === "true";
+  const worker = byId("worker");
+  let access = pro && sessionStorage.getItem("meeting-access");
+  let tracked = pro && sessionStorage.getItem("meeting-job");
+  let revision;
   const drop = byId("drop");
   const file = byId("file");
   const pick = byId("pick");
   const model = byId("model");
+  const diskForm = byId("disk-form");
+  const diskUrl = byId("disk-url");
+  const diskImport = byId("disk-import");
   const engineChoice = byId("engine");
   const comparisonFile = byId("comparison-file");
   const engines = {local: "Локальный комплект", openai: "gpt-4o-transcribe-diarize"};
   const historyList = byId("history");
   const detail = byId("detail");
-  const statuses = {processing: "Обрабатывается", ready: "Готово", error: "Ошибка"};
+  const statuses = {processing: "Обрабатывается", ready: "Готово", error: "Ошибка",
+    queued:"В очереди", downloading:"Получение файла", transcribing:"Распознавание речи",
+    summarizing:"AI-анализ", duplicate:"Запись уже обработана"};
   const date = new Intl.DateTimeFormat("ru", {dateStyle: "medium", timeStyle: "short"});
   const money = new Intl.NumberFormat("ru", {style: "currency", currency: "RUB", maximumFractionDigits: 4});
   let selected = "";
@@ -116,11 +148,27 @@
     banner.hidden = !message;
   }
 
-  async function request(url, options) {
-    const response = await fetch(url, {cache: "no-store", ...options});
+  async function request(url, options = {}) {
+    const headers = {...options.headers};
+    if (pro) {
+      headers.Authorization = "Bearer " + access;
+      if (url.startsWith("/api/meetings/")) url = "/api/pro?action=detail&id=" + url.split("/")[3];
+    }
+    const response = await fetch(url, {cache: "no-store", ...options, headers});
+    if (pro && response.status === 401) {
+      access = null;
+      sessionStorage.removeItem("meeting-access");
+      document.documentElement.classList.remove("unlocked");
+      byId("login").hidden = false;
+    }
     const body = await response.json();
     if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Ошибка запроса.");
     return body;
+  }
+
+  function post(action, data) {
+    return request("/api/pro?action=" + action, {method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   }
 
   function selectMeeting(id) {
@@ -141,17 +189,42 @@
     historyList.replaceChildren();
     if (!meetings.length) historyList.append(node("p", "Записей пока нет.", "quiet"));
     for (const meeting of meetings) {
+      if (meeting.pending) {
+        const row = node("div", meeting.filename, "meeting card");
+        row.append(node("small", meetingInfo(meeting)));
+        if (meeting.error) {
+          row.append(node("p", meeting.error, "error"));
+          const dismiss = node("button", "Убрать из списка");
+          dismiss.onclick = async () => {
+            try {
+              await request("/api/pro?action=dismiss&id=" + meeting.id, {method:"DELETE"});
+              refresh();
+            } catch (error) { notice(error.message, true); }
+          };
+          row.append(dismiss);
+        }
+        historyList.append(row);
+        continue;
+      }
       const entry = node("button", meeting.filename, "meeting");
       entry.type = "button";
       entry.setAttribute("aria-current", String(meeting.id === selected));
-      entry.append(node("small", `${date.format(new Date(meeting.created_at.replace(" ", "T") + "Z"))} · ${statuses[meeting.status]}`));
+      entry.append(node("small", meetingInfo(meeting)));
       entry.onclick = () => selectMeeting(meeting.id);
       historyList.append(entry);
     }
   }
 
+  function meetingInfo(meeting) {
+    const stamp = pro ? meeting.created_at : meeting.created_at.replace(" ", "T") + "Z";
+    const source = pro && (meeting.source === "manual" ? "Загружено вручную" : "Из облака");
+    return [source, date.format(new Date(stamp)), statuses[meeting.status]].filter(Boolean).join(" · ");
+  }
+
   function renderSummary(panel, summary) {
-    panel.append(node("h3", "Краткое содержание"), node("p", summary.overview || "Краткое содержание отсутствует."));
+    // Older summaries can include internal transcript references in the prose.
+    const overview = (summary.overview || "").replace(/[ \t]*\(\s*u\d{4,}(?:\s*,\s*u\d{4,})*\s*\)/g, "").trim();
+    panel.append(node("h3", "Краткое содержание"), node("p", overview || "Краткое содержание отсутствует."));
     for (const [title, key, empty] of [
       ["Решения", "decisions", "Решения не зафиксированы."],
       ["Задачи", "actions", "Задачи не зафиксированы."],
@@ -256,7 +329,8 @@
         retry.disabled = true;
         notice("");
         try {
-          await request("/api/meetings/" + meeting.id + "/summary", {
+          if (pro) await post("summary", {id:meeting.id, model:choice.value, engine});
+          else await request("/api/meetings/" + meeting.id + "/summary", {
             method: "POST", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({model: choice.value, engine})
           });
@@ -285,20 +359,55 @@
   }
 
   async function refresh() {
+    if (pro && !access) return;
     if (refreshing) {
       refreshAgain = true;
       return;
     }
     refreshing = true;
     try {
-      const meetings = await request("/api/meetings");
+      const data = await request(pro ? "/api/pro?action=list" : "/api/meetings");
+      const meetings = pro ? data.items : data;
+      if (pro) {
+        document.documentElement.classList.add("unlocked");
+        byId("login").hidden = true;
+        sessionStorage.setItem("meeting-access", access);
+        byId("access").value = "";
+        worker.hidden = false;
+        worker.classList.toggle("online", data.online);
+        worker.textContent = data.online ? "● Воркер на связи" : "Воркер не на связи · задания ждут запуска";
+        const job = data.jobs.find(j => j.id === tracked);
+        if (job) {
+          notice(job.error || statuses[job.status], job.status === "error");
+          if (["duplicate","ready","error"].includes(job.status)) {
+            tracked = null;
+            sessionStorage.removeItem("meeting-job");
+            if (job.meeting_id) {
+              const open = node("button", "Открыть результат", "primary");
+              open.onclick = () => { notice(""); selectMeeting(job.meeting_id); };
+              byId("notice").append(" ", open);
+            }
+          }
+        }
+      }
       if (selected && !meetings.some(meeting => meeting.id === selected)) selected = "";
       renderHistory(meetings);
       const id = selected;
-      const meeting = id ? await request(`/api/meetings/${id}`) : null;
-      if (id === selected) renderDetail(meeting);
-    } catch {
-      notice("Не удалось обновить встречи. Проверьте, запущен ли сервер.", true);
+      const next = JSON.stringify(meetings.find(m => m.id === id));
+      if (!pro || !id || revision !== next || !detailState) {
+        const meeting = id ? await request(`/api/meetings/${id}`) : null;
+        if (id === selected) {
+          revision = next;
+          renderDetail(meeting);
+        }
+      }
+    } catch (error) {
+      if (pro) {
+        worker.classList.remove("online");
+        worker.textContent = "Связь с сервером прервана";
+        byId("login-error").textContent = error.message;
+      }
+      notice(pro ? error.message : "Не удалось обновить встречи. Проверьте, запущен ли сервер.", true);
     } finally {
       refreshing = false;
       if (refreshAgain) {
@@ -308,31 +417,86 @@
     }
   }
 
+  function setSubmitting(value) {
+    uploading = value;
+    pick.disabled = value;
+    diskImport.disabled = value;
+  }
+
+  function showSubmission(job) {
+    if (pro) {
+      tracked = job.id;
+      sessionStorage.setItem("meeting-job", tracked);
+      notice("В очереди");
+      refresh();
+      return;
+    }
+    const duplicateMessage = {
+      ready: "Запись уже обработана.",
+      processing: "Запись уже обрабатывается.",
+      error: "Расшифровка уже сохранена. Можно повторить конспект."
+    };
+    refresh();
+    notice(job.duplicate ? duplicateMessage[job.status] : "Запись принята.");
+  }
+
+  diskForm.onsubmit = async event => {
+    event.preventDefault();
+    if (uploading) return;
+    const url = diskUrl.value.trim();
+    if (!url) return;
+    setSubmitting(true);
+    notice("Получение файла с Яндекс Диска…");
+    try {
+      const job = pro ? await post("disk",{url,engine:engineChoice.value,model:model.value}) :
+        await request("/api/meetings/yandex-disk", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({url, engine: engineChoice.value, model: model.value})
+      });
+      if (diskUrl.value.trim() === url) diskUrl.value = "";
+      showSubmission(job);
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   async function upload(files, engine = engineChoice.value, meetingId = null, summaryModel = model.value) {
     if (uploading || !files.length) return;
     if (files.length !== 1) return notice("Выберите один видеофайл.", true);
     const video = files[0];
+    if (pro && video.size > 50_000_000) return notice("До 50 МБ вручную. Для видео до 100 МБ используйте Яндекс Диск.", true);
     if (!/\.(mp4|webm)$/i.test(video.name)) return notice("Выберите файл MP4 или WebM.", true);
     if (video.size > 100_000_000) return notice("Размер записи превышает 100 МБ.", true);
     if (!video.size) return notice("Видеофайл пуст.", true);
-    uploading = true;
-    pick.disabled = true;
+    setSubmitting(true);
     notice("Загружаем запись…");
     try {
+      if (pro) {
+        const meta = {filename:video.name,size:video.size,model:summaryModel,engine};
+        if (meetingId) {
+          const bytes = await crypto.subtle.digest("SHA-256", await video.arrayBuffer());
+          meta.digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+          meta.meetingId = meetingId;
+        }
+        const {id,upload} = await post("sign",meta);
+        const type = /\.mp4$/i.test(video.name) ? "video/mp4" : "video/webm";
+        const response = await fetch(upload,{method:"PUT",headers:{"Content-Type":type},body:video});
+        if (!response.ok) throw Error("Загрузка в хранилище не удалась. Повторите попытку.");
+        showSubmission(await post("enqueue",{...meta,id}));
+        return;
+      }
       const params = new URLSearchParams({filename: video.name, model: summaryModel, engine});
       if (meetingId !== null) params.set("meeting_id", meetingId);
       const job = await request(`/api/meetings?${params}`, {
         method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: video
       });
-      const duplicateMessage = {ready: "Запись уже обработана.", processing: "Запись уже обрабатывается.",
-        error: "Расшифровка уже сохранена. Можно повторить конспект."};
-      refresh();
-      notice(job.duplicate ? duplicateMessage[job.status] : "Запись принята.");
+      showSubmission(job);
     } catch (error) {
       notice(error.message, true);
     } finally {
-      uploading = false;
-      pick.disabled = false;
+      setSubmitting(false);
     }
   }
 
@@ -345,10 +509,30 @@
   window.addEventListener("drop", event => {
     event.preventDefault();
     drop.classList.remove("active");
-    if (drop.contains(event.target)) upload(event.dataTransfer.files);
+    const transfer = event.dataTransfer;
+    if (transfer.files.length) {
+      if (drop.contains(event.target)) upload(transfer.files);
+      return;
+    }
+    if (!drop.contains(event.target) && !diskForm.contains(event.target)) return;
+    const link = transfer.getData("text/uri-list").split(/\r?\n/).find(line => line && !line.startsWith("#"))
+      || transfer.getData("text/plain").trim();
+    if (!link || link.length > 2048) return;
+    diskUrl.value = link;
+    diskUrl.focus();
   });
+  if (pro) {
+    byId("limits").textContent = "MP4 или WebM · до 5 минут · с ПК до 50 МБ, по ссылке до 100 МБ";
+    byId("login").hidden = false;
+    byId("login").onsubmit = event => {
+      event.preventDefault();
+      access = byId("access").value.trim();
+      byId("login-error").textContent = "Проверяем доступ…";
+      refresh();
+    };
+  }
   refresh();
-  setInterval(refresh, 2000);
+  setInterval(() => { if (!document.hidden) refresh(); }, pro ? 5000 : 2000);
 </script>
 </body>
 </html>
