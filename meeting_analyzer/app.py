@@ -12,6 +12,7 @@ from .media import MAX_BYTES, SUFFIXES, VideoError
 from .meetings import Meetings, lock_server
 from .settings import ENGINES, MODELS, ROOT, load_environment
 from .summary import SummaryError
+from .yandex_disk import DiskUnavailable, download_video, public_key
 
 
 @asynccontextmanager
@@ -92,6 +93,35 @@ async def upload(
         return await run_in_threadpool(meetings.submit, path, filename, model, engine, meeting_id)
     except VideoError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, "Не удалось записать видео. Проверьте свободное место и повторите.") from exc
+    finally:
+        if not handed_off:
+            path.unlink(missing_ok=True)
+
+
+class DiskImport(BaseModel):
+    url: str
+    model: str
+    engine: str = "local"
+
+
+@app.post("/api/meetings/yandex-disk", status_code=202)
+async def import_yandex_disk(request: Request, item: DiskImport):
+    if item.model not in MODELS or item.engine not in ENGINES:
+        raise HTTPException(400, "Выберите движок расшифровки и модель конспекта.")
+
+    meetings = request.app.state.meetings
+    path = meetings.scratch / f"upload-{uuid4().hex}"
+    handed_off = False
+    try:
+        filename = await download_video(public_key(item.url), path)
+        handed_off = True
+        return await run_in_threadpool(meetings.submit, path, filename, item.model, item.engine)
+    except VideoError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except DiskUnavailable as exc:
+        raise HTTPException(502, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(503, "Не удалось записать видео. Проверьте свободное место и повторите.") from exc
     finally:
