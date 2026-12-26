@@ -122,16 +122,34 @@ async function route(req) {
       /^[^/\\\x00-\x1f]+\.(mp4|webm)$/i.exec(filename);
     requireThat(ext && Number.isInteger(data.size) && data.size > 0 && data.size <= 50000000,
       "Выберите файл MP4 или WebM до 50 МБ.");
-    const id = action === "sign" ? randomUUID() : uuid(data.id);
-    const storage_path = id + "." + ext[1].toLowerCase();
-    if (action === "sign") {
-      if (data.meetingId) {
-        const [existing] = await db("meetings",{id:"eq."+uuid(data.meetingId),select:"digest"});
-        requireThat(existing && existing.digest === data.digest, "Выберите исходный файл именно этой встречи.");
-      }
-      return {id,...await db(bucket+storage_path,{},"POST",{})};
+    requireThat(typeof data.digest === "string" && /^[a-f0-9]{64}$/.test(data.digest),
+      "Обновите страницу и выберите файл повторно.");
+    // The unique storage_path also prevents two simultaneous submissions.
+    const key = data.digest + "-" + engine;
+    const storage_path = key + "." + ext[1].toLowerCase();
+    const [matches, waiting] = await Promise.all([
+      db("meetings", {digest:"eq."+data.digest, select:"id,meeting_results(engine,status)"}),
+      db("meeting_jobs", {storage_path:"like."+data.digest+"-*",
+        status:"in.("+active.join(",")+")",select:"id,engine,status"})
+    ]);
+    const [existing] = matches;
+    if (data.meetingId) {
+      requireThat(existing?.id === uuid(data.meetingId), "Выберите исходный файл именно этой встречи.");
     }
-    Object.assign(job,{id,source:"manual",filename,storage_path});
+    const previous = existing?.meeting_results.find(r => r.engine === engine);
+    if (previous && previous.status !== "error") {
+      return {duplicate:true, id:existing.id, status:previous.status, engine};
+    }
+    const pending = waiting.find(j => j.engine === engine);
+    if (pending) return {duplicate:true, pending:true, id:pending.id, status:pending.status, engine};
+    if ((existing || waiting.length) && data.confirmed !== true) {
+      requireThat(action === "sign", "Подтвердите повторный анализ.", 409);
+      return {confirmationRequired:true};
+    }
+    if (action === "sign") {
+      return {id:randomUUID(),...await db(bucket+storage_path,{},"POST",{})};
+    }
+    Object.assign(job,{id:uuid(data.id),source:"manual",filename,storage_path});
   }
   const [created] = await db("meeting_jobs",{select:"id,status"},"POST",job);
   return created;

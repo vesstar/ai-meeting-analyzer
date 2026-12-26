@@ -21,6 +21,8 @@ from .yandex_disk import DiskUnavailable, download_video, public_key
 WORK = ROOT / ".work" / "worker"
 BUCKET = "/storage/v1/object/meeting-uploads/"
 ACTIVE = "in.(downloading,transcribing,summarizing)"
+CONTENT_PATH = re.compile(r"([0-9a-f]{64})-(local|openai)\.(mp4|webm)")
+LEGACY_PATH = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(mp4|webm)")
 
 
 def rest(client, method, resource, filters=None, data=None, prefer="return=representation"):
@@ -45,9 +47,13 @@ def pulse(client, stop):
 
 
 def upload_path(job):
-    # Vercel issues a signed upload only for this job's UUID and extension.
+    # Older uploads use a job UUID. New ones are keyed by file contents and engine.
     suffix = Path(job["filename"] or "").suffix.lower()
-    if suffix not in SUFFIXES or job["storage_path"] != job["id"] + suffix:
+    path = job["storage_path"] or ""
+    match = CONTENT_PATH.fullmatch(path)
+    if match and match[2] == job["engine"] and suffix == "." + match[3]:
+        return path
+    if suffix not in SUFFIXES or path != job["id"] + suffix:
         raise VideoError("Некорректный путь загрузки. Выберите файл повторно.")
     return job["storage_path"]
 
@@ -151,8 +157,16 @@ def process(client, job, root):
         with TemporaryDirectory(dir=root, prefix="job-") as scratch:
             folder = Path(scratch)
             name, path = download(client, job, folder)
-            cleanup_upload(client, job)
-            result = reserve(client, job, video_digest(path), name)
+            digest = video_digest(path)
+            match = CONTENT_PATH.fullmatch(job["storage_path"] or "")
+            if match and match[1] != digest:
+                raise VideoError("Содержимое файла не совпало с отправленным. Повторите загрузку.")
+            # Keep the queue key until the result has been reserved.
+            result = reserve(client, job, digest, name)
+            try:
+                cleanup_upload(client, job)
+            except httpx.HTTPError:
+                print("Очистка Storage отложена.", flush=True)
             if result is None:
                 return
             transcript = result["transcript"]
@@ -185,7 +199,7 @@ def recover(client):
 
 def clean_pending(client):
     for job in rest(client, "GET", "meeting_jobs",
-                    {"status": "eq.error", "storage_path": "not.is.null"}):
+                    {"status": "in.(error,ready,duplicate)", "storage_path": "not.is.null"}):
         try:
             cleanup_upload(client, job)
         except (VideoError, httpx.HTTPError):
@@ -204,7 +218,7 @@ def clean_abandoned(client):
         offset += len(page)
         for item in page:
             path = item["name"]
-            if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(mp4|webm)", path):
+            if not (LEGACY_PATH.fullmatch(path) or CONTENT_PATH.fullmatch(path)):
                 continue
             if not item.get("created_at"):
                 continue

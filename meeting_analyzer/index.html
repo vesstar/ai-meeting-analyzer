@@ -218,7 +218,7 @@
   function meetingInfo(meeting) {
     const stamp = pro ? meeting.created_at : meeting.created_at.replace(" ", "T") + "Z";
     const source = pro && (meeting.source === "manual" ? "Загружено вручную" : "Из облака");
-    return [source, date.format(new Date(stamp)), statuses[meeting.status]].filter(Boolean).join(" · ");
+    return [source, engines[meeting.engine], date.format(new Date(stamp)), statuses[meeting.status]].filter(Boolean).join(" · ");
   }
 
   function renderSummary(panel, summary) {
@@ -308,11 +308,21 @@
       if (engine === "openai") {
         panel.append(node("p", "Аудиодорожка отправится в OpenAI.", "quiet"));
       }
-      const choose = node("button", "Выбрать исходное видео", "primary");
+      const choose = node("button", "Выбрать видео для сравнения · " + engines[engine], "primary");
       choose.type = "button";
       choose.onclick = () => {
+        if (uploading) return;
+        if (engineChoice.value !== engine) {
+          notice("Для сравнения выберите слева движок «" + engines[engine] + "». Обработка не запускалась.", true);
+          engineChoice.focus();
+          return;
+        }
         comparisonFile.value = "";
-        comparisonFile.onchange = () => upload(comparisonFile.files, engine, meeting.id, result?.model ?? other?.model ?? model.value);
+        comparisonFile.onchange = () => {
+          if (!comparisonFile.files.length || engineChoice.value !== engine) return;
+          const summaryModel = result?.model ?? other?.model ?? model.value;
+          upload(comparisonFile.files, engine, meeting.id, summaryModel);
+        };
         comparisonFile.click();
       };
       panel.append(choose);
@@ -377,7 +387,7 @@
         worker.classList.toggle("online", data.online);
         worker.textContent = data.online ? "● Воркер на связи" : "Воркер не на связи · задания ждут запуска";
         const job = data.jobs.find(j => j.id === tracked);
-        if (job) {
+        if (job && !uploading) {
           notice(job.error || statuses[job.status], job.status === "error");
           if (["duplicate","ready","error"].includes(job.status)) {
             tracked = null;
@@ -421,6 +431,8 @@
     uploading = value;
     pick.disabled = value;
     diskImport.disabled = value;
+    engineChoice.disabled = value;
+    model.disabled = value;
   }
 
   function showSubmission(job) {
@@ -438,6 +450,24 @@
     };
     refresh();
     notice(job.duplicate ? duplicateMessage[job.status] : "Запись принята.");
+  }
+
+  function confirmAnalysis(engine, summaryModel) {
+    return window.confirm("Запустить отдельный анализ? Движок — " + engines[engine] +
+      ". Конспект — " + summaryModel + ". Запросы к OpenAI оплачиваются.");
+  }
+
+  function showDuplicate(job) {
+    tracked = null;
+    sessionStorage.removeItem("meeting-job");
+    const text = job.status === "queued" ? "Запись уже в очереди" :
+      job.status === "ready" ? "Запись уже обработана" : "Запись уже обрабатывается";
+    notice(text + " · " + engines[job.engine] + ". ");
+    if (!job.pending) {
+      const open = node("button", "Открыть результат", "primary");
+      open.onclick = () => { notice(""); selectMeeting(job.id); };
+      byId("notice").append(open);
+    }
   }
 
   diskForm.onsubmit = async event => {
@@ -475,18 +505,34 @@
     try {
       if (pro) {
         const meta = {filename:video.name,size:video.size,model:summaryModel,engine};
-        if (meetingId) {
-          const bytes = await crypto.subtle.digest("SHA-256", await video.arrayBuffer());
-          meta.digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
-          meta.meetingId = meetingId;
+        notice("Проверяем запись · " + engines[engine]);
+        const bytes = await crypto.subtle.digest("SHA-256", await video.arrayBuffer());
+        meta.digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+        if (meetingId) meta.meetingId = meetingId;
+        let signed = await post("sign",meta);
+        if (signed.confirmationRequired) {
+          if (!confirmAnalysis(engine, summaryModel)) {
+            tracked = null;
+            sessionStorage.removeItem("meeting-job");
+            notice("Отменено. Файл не загружен, задание не создано.");
+            return;
+          }
+          meta.confirmed = true;
+          signed = await post("sign",meta);
         }
-        const {id,upload} = await post("sign",meta);
+        if (signed.duplicate) return showDuplicate(signed);
+        const {id,upload} = signed;
+        if (!id || !upload) throw Error("Обновите страницу и повторите попытку.");
+        notice("Загружаем запись · " + engines[engine]);
         const type = /\.mp4$/i.test(video.name) ? "video/mp4" : "video/webm";
         const response = await fetch(upload,{method:"PUT",headers:{"Content-Type":type},body:video});
         if (!response.ok) throw Error("Загрузка в хранилище не удалась. Повторите попытку.");
-        showSubmission(await post("enqueue",{...meta,id}));
+        const job = await post("enqueue",{...meta,id});
+        if (job.duplicate) return showDuplicate(job);
+        showSubmission(job);
         return;
       }
+      if (meetingId && !confirmAnalysis(engine, summaryModel)) return notice("Отменено.");
       const params = new URLSearchParams({filename: video.name, model: summaryModel, engine});
       if (meetingId !== null) params.set("meeting_id", meetingId);
       const job = await request(`/api/meetings?${params}`, {

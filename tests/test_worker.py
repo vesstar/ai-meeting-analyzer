@@ -4,17 +4,28 @@ from uuid import uuid4
 
 import httpx
 
-from meeting_analyzer.worker import BUCKET, clean_abandoned
+from meeting_analyzer.worker import BUCKET, clean_abandoned, upload_path, VideoError
 
 
 class CleanupTests(unittest.TestCase):
+    def test_upload_path_matches_engine_and_extension(self):
+        path = "a" * 64 + "-local.mp4"
+        job = dict(id=str(uuid4()), engine="local", filename="renamed.MP4", storage_path=path)
+        self.assertEqual(upload_path(job), path)
+        self.assertEqual(upload_path(dict(job, storage_path=job["id"]+".mp4")), job["id"]+".mp4")
+        for invalid in [dict(job, engine="openai"), dict(job, filename="video.webm")]:
+            with self.assertRaises(VideoError):
+                upload_path(invalid)
+
     def test_only_expired_unclaimed_uploads_are_removed(self):
         stale = "2020-01-01T00:00:00Z"
         recent = datetime.now(timezone.utc).isoformat()
         orphan = f"{uuid4()}.mp4"
-        queued = f"{uuid4()}.webm"
+        queued = "a" * 64 + "-openai.webm"
+        abandoned = "b" * 64 + "-local.mp4"
         items = [
             {"name": orphan, "created_at": stale},
+            {"name": abandoned, "created_at": stale},
             {"name": queued, "created_at": stale},
             {"name": f"{uuid4()}.mp4", "created_at": recent},
             {"name": "private.mp4", "created_at": stale},
@@ -33,7 +44,7 @@ class CleanupTests(unittest.TestCase):
 
         with httpx.Client(base_url="https://test.invalid", transport=httpx.MockTransport(respond)) as client:
             clean_abandoned(client)
-        self.assertEqual(removed, [BUCKET + orphan])
+        self.assertEqual(removed, [BUCKET + orphan, BUCKET + abandoned])
 
     def test_failed_queue_lookup_never_deletes(self):
         def respond(req):
